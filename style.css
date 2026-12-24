@@ -45,3 +45,6 @@ body{max-width:1100px}
 .hand .pick{padding:2px;transition:transform .2s}
 .hand .pick:not(:disabled):hover{transform:translateY(-6px)}
 @media(max-width:480px){.half{width:26px;height:26px}.half i{width:5px;height:5px}}
+.line{width:calc(var(--per) * 66px);margin:0 auto}
+.played{width:66px;flex:none;justify-content:center}
+.slot{margin:0 16px}
