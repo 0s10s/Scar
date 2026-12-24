@@ -155,7 +155,7 @@ async function join(seat) {
   try {
     const r = await runTransaction(ref(db, `rooms/${roomId}/seats/${seat}`),
       cur => cur === null ? { name: nm, joinedAt: Date.now(), token } : undefined, { applyLocally: false });
-    say(r.committed ? `جلست في المقعد ${seat}` : 'المقعد مشغول، اختر غيره');
+    say(r.committed ? '' : 'المقعد مشغول، اختر غيره');
   } catch { say('تعذر الحجز. تأكد من رفع القواعد'); }
   render();
 }
@@ -206,6 +206,7 @@ function render() {
     $('app').innerHTML = h;
     return;
   }
+  const boardAt = h.length;
   h += boardHTML(g) + `<p>${esc(g.note || '')}</p>`;
   const opening = g.phase === 'play' && !(g.board || []).length;
   const myTurn = g.phase === 'play' && (opening ? g.openers.includes(s) : g.turn === s);
@@ -214,10 +215,11 @@ function render() {
   const usable = t => helping || (myTurn && sides(g, t).length > 0 && !(g.mustSix && !(t.a === 6 && t.b === 6)));
 
   if (g.phase === 'over') {
-    const L = g.last;
+    const L = g.last, table = h.slice(boardAt);
+    h = h.slice(0, boardAt);
     h += `<div class="panel"><h2>${g.status === 'finished' ? `فاز ${sc.teamA >= 151 ? 'فريق 1+3' : 'فريق 2+4'} باللعبة` : L.winner === '0' ? 'تقفيل متعادل، لا نقاط' : `${L.locked ? 'تقفيل: ' : ''}${name(L.winner)} فاز، +${L.points} لفريقه`}</h2>
       ${SEATS.map(n => `<div class="row">${name(n)} (${L.sums[n]}): ${hand(g, n).map(t => tile(t.a, t.b)).join('')}</div>`).join('')}
-      ${g.status === 'finished' ? '<p>اللاعب 1 يبدأ جيم جديد</p>' : s === '1' ? btn('النزلة التالية', 'data-act="start"') : '<p>بانتظار المضيف</p>'}</div>`;
+      ${g.status === 'finished' ? '<p>اللاعب 1 يبدأ جيم جديد</p>' : s === '1' ? btn('النزلة التالية', 'data-act="start"') : '<p>بانتظار المضيف</p>'}</div>` + table; // result first, table under it
   } else {
     const who = opening && g.openers.length > 1 ? g.openers.map(name).join(' أو ') : name(g.turn);
     h += `<p><b>${helping ? `${name(g.turn)} قعد: اختر صاي وعبّره` : g.phase === 'help' ? `${name(g.giver)} يختار صاي يعبّره` : myTurn ? 'دورك' : 'الدور: ' + who}</b></p>`;
@@ -265,7 +267,7 @@ function boardHTML(g) {
   else items.push({ html: slot('right') });
   let rows = '';
   for (let r = 0; r * per < items.length; r++) {
-    rows += `<div class="line ${r % 2 ? 'back' : ''}">` + items.slice(r * per, (r + 1) * per).map(({ t, html }) => html ||
+    rows += `<div class="line ${r % 2 ? 'back' : ''}" style="--per:${per}">` + items.slice(r * per, (r + 1) * per).map(({ t, html }) => html ||
       `<span class="played" data-k="${keyOf(t.left, t.right)}" data-by="${t.bySeat}">${tile(t.left, t.right, t.left === t.right)}</span>`).join('') + '</div>';
   }
   return `<div class="board">${rows}</div>`;
