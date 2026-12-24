@@ -1,0 +1,258 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getDatabase, ref, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+// ===== LOGIC =====
+const SEATS = ['1','2','3','4'];
+const next = s => String(Number(s) % 4 + 1);
+const partner = s => next(next(s));
+const team = s => (s === '1' || s === '3') ? 'teamA' : 'teamB';
+const hand = (g, s) => (g.hands && g.hands[s]) || [];
+const pips = h => h.reduce((n, t) => n + t.a + t.b, 0);
+function sides(g, t) {
+  if (!g.board || !g.board.length) return ['right'];
+  const { left, right } = g.openEnds, out = [];
+  if (t.a === left || t.b === left) out.push('left');
+  if (t.a === right || t.b === right) out.push('right');
+  return out;
+}
+const canPlay = (g, s) => hand(g, s).some(t => sides(g, t).length);
+
+function deal(prev, openers) {
+  const deck = [];
+  for (let a = 0; a <= 6; a++) for (let b = a; b <= 6; b++) deck.push({ a, b });
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  const hands = {};
+  SEATS.forEach((s, i) => hands[s] = deck.slice(i * 7, i * 7 + 7));
+  const first = !openers;
+  if (first) openers = [SEATS.find(s => hands[s].some(t => t.a === 6 && t.b === 6))];
+  return { v: (prev?.v || 0) + 1, status: 'playing', phase: 'play', round: first ? 1 : prev.round + 1,
+    scores: first ? { teamA: 0, teamB: 0 } : prev.scores, hands, board: [],
+    turn: openers[0], openers, mustSix: first };
+}
+
+function place(g, seat, t, side) {
+  const board = g.board || [];
+  if (!board.length) {
+    board.push({ left: t.a, right: t.b, bySeat: seat });
+  } else if (side === 'left') {
+    const end = g.openEnds.left;
+    board.unshift({ left: t.a === end ? t.b : t.a, right: end, bySeat: seat });
+  } else {
+    const end = g.openEnds.right;
+    board.push({ left: end, right: t.a === end ? t.b : t.a, bySeat: seat });
+  }
+  g.board = board;
+  g.openEnds = { left: board[0].left, right: board[board.length - 1].right };
+}
+
+// winner = null means a tie between the two teams
+function endRound(g, winner, locked, locker) {
+  const sums = {};
+  SEATS.forEach(s => sums[s] = pips(hand(g, s)));
+  let points = 0;
+  if (winner) {
+    const win = team(winner);
+    points = SEATS.filter(s => team(s) !== win).reduce((n, s) => n + sums[s], 0);
+    g.scores[win] += points;
+    g.lastWinnerTeam = win;
+  }
+  // locked: the locker opens. Normal end: either player of the scoring team opens.
+  const openers = locked ? [locker] : SEATS.filter(s => team(s) === team(winner));
+  g.last = { locked, winner: winner || '0', points, sums };
+  g.openers = openers;
+  g.turn = openers[0];
+  g.phase = 'over';
+  if (g.scores.teamA >= 151 || g.scores.teamB >= 151) g.status = 'finished';
+}
+
+// Checks for domino (out) or lock. Returns true if the round ended.
+function checkEnd(g, lastPlayer, outSeat) {
+  if (outSeat) { endRound(g, outSeat, false); return true; }
+  if (SEATS.some(s => canPlay(g, s))) return false;
+  const min = Math.min(...SEATS.map(s => pips(hand(g, s))));
+  const low = SEATS.filter(s => pips(hand(g, s)) === min);
+  const tie = new Set(low.map(team)).size > 1;
+  endRound(g, tie ? null : low[0], true, lastPlayer);
+  return true;
+}
+
+// Applies one action to g. Returns the new state, or undefined if illegal.
+function apply(g, seat, act) {
+  if (g.status !== 'playing') return;
+  const opening = g.phase === 'play' && !(g.board || []).length;
+  if (g.phase === 'over') return;
+  if (g.phase === 'help') {
+    const passer = g.turn;
+    if (seat !== partner(passer)) return;
+    if (act.type === 'help') {
+      const h = hand(g, seat), t = h[act.i];
+      if (!t) return;
+      const ok = sides(g, t);
+      if (ok.length && !ok.includes(act.side)) return;
+      h.splice(act.i, 1);
+      g.hands[seat] = h;
+      if (ok.length) {
+        place(g, passer, t, act.side);
+        g.note = `الشريك ${seat} نزّل قطعة نيابة عن المقعد ${passer}`;
+        if (checkEnd(g, passer, h.length ? null : seat)) return g;
+      } else {
+        g.hands[passer] = [...hand(g, passer), t];
+        g.note = `المقعد ${passer} استلم قطعة من شريكه`;
+        if (!h.length) { endRound(g, seat, false); return g; }
+      }
+    } else if (act.type !== 'skip') return;
+    g.phase = 'play';
+    g.turn = next(passer);
+    return g;
+  }
+  if (!(opening ? g.openers.includes(seat) : g.turn === seat)) return;
+  if (act.type === 'pass') {
+    if (opening || canPlay(g, seat)) return;
+    g.turn = seat;
+    g.note = `المقعد ${seat} عبّر`;
+    if (hand(g, partner(seat)).length) g.phase = 'help';
+    else g.turn = next(seat);
+    return g;
+  }
+  if (act.type !== 'play') return;
+  const h = hand(g, seat), t = h[act.i];
+  if (!t || (opening && g.mustSix && !(t.a === 6 && t.b === 6)) || !sides(g, t).includes(act.side)) return;
+  h.splice(act.i, 1);
+  g.hands[seat] = h;
+  place(g, seat, t, act.side);
+  g.note = '';
+  g.mustSix = false;
+  if (!checkEnd(g, seat, h.length ? null : seat)) g.turn = next(seat);
+  return g;
+}
+// ===== UI =====
+const db = getDatabase(initializeApp({ databaseURL: "https://domino-78948-default-rtdb.firebaseio.com" }));
+const rand = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), n => 'abcdefghijklmnopqrstuvwxyz0123456789'[n % 36]).join('');
+const url = new URL(location.href);
+let roomId = url.searchParams.get('g');
+if (!/^[a-z0-9]{10}$/.test(roomId || '')) {
+  roomId = rand();
+  url.searchParams.set('g', roomId);
+  history.replaceState(null, '', url);
+}
+const store = url.searchParams.has('test') ? sessionStorage : localStorage;
+const key = 'domino_' + roomId;
+let me = null;
+try { me = JSON.parse(store.getItem(key)); } catch {}
+let room = {}, sel = null, busy = false;
+const $ = id => document.getElementById(id);
+const say = m => $('msg').textContent = m;
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const mySeat = () => me && room.seats?.[me.seat]?.token === me.token ? me.seat : null;
+const name = s => esc(room.seats?.[s]?.name || 'المقعد ' + s);
+
+async function join(seat) {
+  if (mySeat()) return;
+  const token = rand(), nm = ($('name').value.trim() || 'لاعب ' + seat).slice(0, 20);
+  me = { seat, token };
+  try { store.setItem(key, JSON.stringify(me)); } catch {}
+  try {
+    const r = await runTransaction(ref(db, `rooms/${roomId}/seats/${seat}`),
+      cur => cur === null ? { name: nm, joinedAt: Date.now(), token } : undefined, { applyLocally: false });
+    say(r.committed ? `جلست في المقعد ${seat}` : 'المقعد مشغول، اختر غيره');
+  } catch { say('تعذر الحجز. تأكد من رفع القواعد'); }
+  render();
+}
+
+async function commit(fn) {
+  if (busy) return;
+  busy = true;
+  const seen = room.game?.v || 0;
+  try {
+    const r = await runTransaction(ref(db, `rooms/${roomId}/game`), g => {
+      if ((g?.v || 0) !== seen) return g === null ? null : undefined;
+      return fn(g);
+    }, { applyLocally: false });
+    if (!r.committed) say('لم تُقبل الحركة، حاول مرة أخرى');
+  } catch { say('رُفضت الحركة أو انقطع الاتصال'); }
+  busy = false; sel = null; render();
+}
+const move = act => { const s = mySeat(); commit(g => g ? apply(g, s, act) : g); };
+
+const PIPS = [[], [4], [2,6], [2,4,6], [0,2,6,8], [0,2,4,6,8], [0,2,3,5,6,8]];
+const half = n => `<span class="half">${[0,1,2,3,4,5,6,7,8].map(i => `<i class="${PIPS[n].includes(i) ? 'on' : ''}"></i>`).join('')}</span>`;
+const tile = (a, b, v) => `<span class="tile ${v ? 'v' : ''}" aria-label="${a}-${b}">${half(a)}${half(b)}</span>`;
+const btn = (label, data, off) => `<button ${data} ${off ? 'disabled' : ''}>${label}</button>`;
+
+function render() {
+  const seats = room.seats || {}, g = room.game, s = mySeat();
+  let h = '';
+  if (!s) {
+    h = `<div class="panel"><p>اختر رقم مقعدك (1 و3 ضد 2 و4)</p><input id="name" maxlength="20" placeholder="اسمك (اختياري)">
+      <div class="row">${SEATS.map(n => btn(seats[n] ? `${n}: ${name(n)}` : `مقعد ${n}`, `data-join="${n}"`, seats[n])).join('')}</div></div>`;
+    const old = $('name')?.value || '';
+    $('app').innerHTML = h;
+    $('name').value = old;
+    return;
+  }
+  const sc = g?.scores || { teamA: 0, teamB: 0 };
+  h += `<div class="row"><b>فريق 1+3: ${sc.teamA}</b><span>الهدف 151</span><b>فريق 2+4: ${sc.teamB}</b></div>`;
+  h += `<div class="row">${SEATS.map(n => `<span class="player ${g && g.phase === 'play' && g.turn === n ? 'turn' : ''}">${n}. ${seats[n] ? name(n) : 'شاغر'}${n === s ? ' (أنت)' : ''}${g ? ` — ${hand(g, n).length} قطع` : ''}</span>`).join('')}</div>`;
+  if (!g) {
+    const full = SEATS.every(n => seats[n]);
+    h += s === '1' && full ? btn('بدء اللعبة', 'data-act="start"') : `<p>${full ? 'بانتظار المضيف ليبدأ' : 'بانتظار اكتمال المقاعد الأربعة'}</p>`;
+    $('app').innerHTML = h;
+    return;
+  }
+  h += `<div class="board">${(g.board || []).map(t => tile(t.left, t.right, t.left === t.right)).join('')}</div><p>${esc(g.note || '')}</p>`;
+  const opening = g.phase === 'play' && !(g.board || []).length;
+  const myTurn = g.phase === 'play' && (opening ? g.openers.includes(s) : g.turn === s);
+  const helping = g.phase === 'help' && partner(g.turn) === s;
+  const mine = hand(g, s);
+  const usable = t => helping || (myTurn && sides(g, t).length > 0 && !(g.mustSix && !(t.a === 6 && t.b === 6)));
+
+  if (g.phase === 'over') {
+    const L = g.last;
+    h += `<div class="panel"><h2>${g.status === 'finished' ? `فاز ${sc.teamA >= 151 ? 'فريق 1+3' : 'فريق 2+4'} باللعبة` : L.winner === '0' ? 'تقفيل متعادل، لا نقاط' : `${L.locked ? 'تقفيل: ' : ''}${name(L.winner)} فاز، +${L.points} لفريقه`}</h2>
+      ${SEATS.map(n => `<div class="row">${name(n)} (${L.sums[n]}): ${hand(g, n).map(t => tile(t.a, t.b)).join('')}</div>`).join('')}
+      ${s === '1' ? btn(g.status === 'finished' ? 'لعبة جديدة' : 'النزلة التالية', 'data-act="start"') : '<p>بانتظار المضيف</p>'}</div>`;
+  } else {
+    const who = opening && g.openers.length > 1 ? g.openers.map(name).join(' أو ') : name(g.turn);
+    h += `<p><b>${helping ? 'شريكك عبّر: اختر قطعة تعبّرها له، أو تخطَّ' : g.phase === 'help' ? `${name(partner(g.turn))} يقرر تعبير شريكه` : myTurn ? 'دورك' : 'الدور: ' + who}</b></p>`;
+    h += `<div class="row hand">${mine.map((t, i) => `<button class="pick ${sel === i ? 'sel' : ''}" data-i="${i}" ${usable(t) ? '' : 'disabled'}>${tile(t.a, t.b, true)}</button>`).join('')}</div>`;
+    if (sel !== null && mine[sel]) {
+      const ok = sides(g, mine[sel]);
+      h += '<div class="row">';
+      if (ok.length === 2) h += btn(`نزّل على طرف ${g.openEnds.left} (يسار)`, 'data-side="left"') + btn(`نزّل على طرف ${g.openEnds.right} (يمين)`, 'data-side="right"');
+      else h += btn(ok.length ? 'نزّل القطعة' : 'أعطها لشريكك', `data-side="${ok[0] || 'none'}"`);
+      h += '</div>';
+    }
+    if (myTurn && !opening && !canPlay(g, s)) h += btn('عبّر', 'data-act="pass"');
+    if (helping) h += btn('تخطَّ بدون تعبير', 'data-act="skip"');
+  }
+  $('app').innerHTML = h;
+}
+
+$('app').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const d = b.dataset, g = room.game;
+  if (d.join) join(d.join);
+  else if (d.i !== undefined) { sel = Number(d.i); render(); }
+  else if (d.side) move({ type: g.phase === 'help' ? 'help' : 'play', i: sel, side: d.side });
+  else if (d.act === 'start') commit(cur => {
+    if (mySeat() !== '1' || !SEATS.every(n => room.seats?.[n])) return;
+    if (!cur || cur.status === 'finished') { const n = deal(null); n.v = (cur?.v || 0) + 1; return n; }
+    return cur.phase === 'over' ? deal(cur, cur.openers) : undefined;
+  });
+  else if (d.act) move({ type: d.act });
+});
+$('copy').onclick = () => {
+  const u = new URL(location.href);
+  u.searchParams.delete('test');
+  navigator.clipboard.writeText(u.href).then(() => say('نُسخ الرابط'), () => say(u.href));
+};
+onValue(ref(db, `rooms/${roomId}`), snap => {
+  if (room.game?.v !== snap.val()?.game?.v) sel = null;
+  room = snap.val() || {};
+  if ($('msg').textContent === 'جاري الاتصال…') say('');
+  render();
+}, () => say('لا يمكن قراءة الغرفة. ارفع rules.json أولًا'));
