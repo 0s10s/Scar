@@ -5,6 +5,7 @@
     "rooms": {
       "$roomId": {
         ".read": "$roomId.matches(/^[a-z0-9]{10}$/)",
+        ".write": "$roomId === 'domino0001' && !newData.exists()",
         "seats": {
           "$seat": {
             ".write": "$roomId.matches(/^[a-z0-9]{10}$/) && $seat.matches(/^[1-4]$/) && !data.exists() && newData.exists()",
