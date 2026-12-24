@@ -86,24 +86,23 @@ function apply(g, seat, act) {
   if (g.phase === 'over') return;
   if (g.phase === 'help') {
     const passer = g.turn;
-    if (seat !== partner(passer)) return;
-    if (act.type === 'help') {
-      const h = hand(g, seat), t = h[act.i];
-      if (!t) return;
-      const ok = sides(g, t);
-      if (ok.length && !ok.includes(act.side)) return;
-      h.splice(act.i, 1);
-      g.hands[seat] = h;
-      if (ok.length) {
-        place(g, passer, t, act.side);
-        g.note = `الشريك ${seat} نزّل قطعة نيابة عن المقعد ${passer}`;
-        if (checkEnd(g, passer, h.length ? null : seat)) return g;
-      } else {
-        g.hands[passer] = [...hand(g, passer), t];
-        g.note = `المقعد ${passer} استلم قطعة من شريكه`;
-        if (!h.length) { endRound(g, seat, false); return g; }
-      }
-    } else if (act.type !== 'skip') return;
+    if (seat !== g.giver || act.type !== 'help') return;
+    const h = hand(g, seat), t = h[act.i];
+    if (!t) return;
+    const ok = sides(g, t);
+    if (ok.length && !ok.includes(act.side)) return;
+    h.splice(act.i, 1);
+    g.hands[seat] = h;
+    if (ok.length) {
+      place(g, seat, t, act.side);
+      g.lastBy = seat;
+      g.note = `المقعد ${seat} نزّل صاي بدل المقعد ${passer}`;
+      if (checkEnd(g, seat, h.length ? null : seat)) return g;
+    } else {
+      g.hands[passer] = [...hand(g, passer), t];
+      g.note = `المقعد ${passer} استلم صاي من المقعد ${seat}`;
+      if (!h.length) { endRound(g, seat, false); return g; }
+    }
     g.phase = 'play';
     g.turn = next(passer);
     return g;
@@ -113,7 +112,8 @@ function apply(g, seat, act) {
     if (opening || canPlay(g, seat)) return;
     g.turn = seat;
     g.note = `المقعد ${seat} عبّر`;
-    if (hand(g, partner(seat)).length) g.phase = 'help';
+    const prev = next(next(next(seat))); // the player just before, even if he was stuck too
+    if (hand(g, prev).length) { g.phase = 'help'; g.giver = prev; }
     else g.turn = next(seat);
     return g;
   }
@@ -123,6 +123,7 @@ function apply(g, seat, act) {
   h.splice(act.i, 1);
   g.hands[seat] = h;
   place(g, seat, t, act.side);
+  g.lastBy = seat;
   g.note = '';
   g.mustSix = false;
   if (!checkEnd(g, seat, h.length ? null : seat)) g.turn = next(seat);
@@ -197,7 +198,7 @@ function render() {
   }
   const sc = g?.scores || { teamA: 0, teamB: 0 };
   if (s === '1') h += '<div class="row">' + btn('جيم جديد (تصفير الطاولة)', 'data-act="reset"') + '</div>';
-  h += `<div class="row"><b>فريق 1+3: ${sc.teamA}</b><span>الهدف 151</span><b>فريق 2+4: ${sc.teamB}</b></div>`;
+  h += `<div class="scores"><div class="score"><span>${name('1')} و${name('3')}</span><b>${sc.teamA}</b></div><small>الهدف 151</small><div class="score"><span>${name('2')} و${name('4')}</span><b>${sc.teamB}</b></div></div>`;
   h += `<div class="row">${SEATS.map(n => `<span data-seat="${n}" class="player ${g && g.phase === 'play' && g.turn === n ? 'turn' : ''}">${n}. ${seats[n] ? name(n) : 'شاغر'}${n === s ? ' (أنت)' : ''}${g ? ` — ${hand(g, n).length} قطع` : ''}</span>`).join('')}</div>`;
   if (!g) {
     const full = SEATS.every(n => seats[n]);
@@ -208,7 +209,7 @@ function render() {
   h += boardHTML(g) + `<p>${esc(g.note || '')}</p>`;
   const opening = g.phase === 'play' && !(g.board || []).length;
   const myTurn = g.phase === 'play' && (opening ? g.openers.includes(s) : g.turn === s);
-  const helping = g.phase === 'help' && partner(g.turn) === s;
+  const helping = g.phase === 'help' && g.giver === s;
   const mine = hand(g, s);
   const usable = t => helping || (myTurn && sides(g, t).length > 0 && !(g.mustSix && !(t.a === 6 && t.b === 6)));
 
@@ -219,17 +220,16 @@ function render() {
       ${g.status === 'finished' ? '<p>اللاعب 1 يبدأ جيم جديد</p>' : s === '1' ? btn('النزلة التالية', 'data-act="start"') : '<p>بانتظار المضيف</p>'}</div>`;
   } else {
     const who = opening && g.openers.length > 1 ? g.openers.map(name).join(' أو ') : name(g.turn);
-    h += `<p><b>${helping ? 'شريكك عبّر: اختر قطعة تعبّرها له، أو تخطَّ' : g.phase === 'help' ? `${name(partner(g.turn))} يقرر تعبير شريكه` : myTurn ? 'دورك' : 'الدور: ' + who}</b></p>`;
+    h += `<p><b>${helping ? `${name(g.turn)} قعد: اختر صاي وعبّره` : g.phase === 'help' ? `${name(g.giver)} يختار صاي يعبّره` : myTurn ? 'دورك' : 'الدور: ' + who}</b></p>`;
     h += `<div class="row hand">${mine.map((t, i) => `<button class="pick ${sel === i ? 'sel' : ''}" data-i="${i}" ${usable(t) ? '' : 'disabled'}>${tile(t.a, t.b, true)}</button>`).join('')}</div>`;
     if (sel !== null && mine[sel]) {
       const ok = sides(g, mine[sel]);
       h += '<div class="row">';
       if (ok.length === 2) h += btn(`نزّل على طرف ${g.openEnds.left} (يسار)`, 'data-side="left"') + btn(`نزّل على طرف ${g.openEnds.right} (يمين)`, 'data-side="right"');
-      else h += btn(ok.length ? 'نزّل القطعة' : 'أعطها لشريكك', `data-side="${ok[0] || 'none'}"`);
+      else h += btn(ok.length ? 'نزّل القطعة' : 'عبّر هذا الصاي', `data-side="${ok[0] || 'none'}"`);
       h += '</div>';
     }
     if (myTurn && !opening && !canPlay(g, s)) h += btn('عبّر', 'data-act="pass"');
-    if (helping) h += btn('تخطَّ بدون تعبير', 'data-act="skip"');
   }
   $('app').innerHTML = h;
   animateNew(g);
@@ -254,10 +254,10 @@ $('app').addEventListener('click', e => {
   else if (d.act) move({ type: d.act });
 });
 // ===== snake board, drag, throw =====
-let seenKeys = null, pending = null, drag = null, noClick = 0;
+let spots = {}, seenKeys = null, pending = null, drag = null, noClick = 0;
 const keyOf = (a, b) => Math.min(a, b) + '-' + Math.max(a, b);
 function boardHTML(g) {
-  const per = Math.max(3, Math.floor((Math.min(innerWidth, 820) - 100) / 52));
+  const per = Math.max(3, Math.floor((Math.min(innerWidth, 1100) - 100) / 66));
   const b = g.board || [];
   const slot = (side, n) => `<span class="slot" data-slot="${side}">${n ?? '⬇'}</span>`;
   const items = b.map(t => ({ t }));
@@ -282,10 +282,19 @@ function animateNew(g) {
       const to = el.getBoundingClientRect();
       const spin = !mine || mine.thrown ? 720 : 0;
       el.animate([{ transform: `translate(${src.left - to.left}px, ${src.top - to.top}px) rotate(${spin}deg) scale(1.4)` }, { transform: 'none' }],
-        { duration: spin ? 700 : 250, easing: 'cubic-bezier(.2,.8,.3,1)' });
+        { duration: spin ? 900 : 400, easing: 'cubic-bezier(.2,.8,.3,1)' });
       if (mine) pending = null;
     });
   }
+  const table = document.querySelector('.board')?.getBoundingClientRect(), fresh = {};
+  document.querySelectorAll('.played').forEach(el => {
+    if (!seenKeys?.has(el.dataset.k)) { fresh[el.dataset.k] = { x: el.offsetLeft, y: el.offsetTop }; return; }
+    const old = spots[el.dataset.k], at = { x: el.offsetLeft, y: el.offsetTop };
+    if (old && table && (old.x !== at.x || old.y !== at.y))
+      el.animate([{ transform: `translate(${old.x - at.x}px, ${old.y - at.y}px)` }, { transform: 'none' }], { duration: 350, easing: 'ease-out' });
+    fresh[el.dataset.k] = at;
+  });
+  spots = fresh;
   seenKeys = now;
 }
 $('app').addEventListener('pointerdown', e => {
