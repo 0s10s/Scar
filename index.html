@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html dir="rtl" lang="ar">
+<head>
+  <meta charset="UTF-8">
+  <title>دومينو - Domino</title>
+  <style>
+    body { font-family: Tahoma, sans-serif; text-align: center; background: #1e1e1e; color: #fff; padding: 20px; }
+    .seat-btn { margin: 5px; padding: 10px; background: #007bff; color: #fff; border: none; cursor: pointer; border-radius: 5px; }
+    .board, .hand { display: flex; justify-content: center; gap: 8px; margin: 20px auto; min-height: 60px; padding: 10px; background: #2a2a2a; border-radius: 8px; max-width: 600px; }
+    .tile { padding: 12px; background: #fff; color: #000; border-radius: 5px; font-weight: bold; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <h2>لعبة الدومينو الثنائية</h2>
+  <p id="room-info">جاري تحميل الغرفة...</p>
+  <div id="seats-area">
+    <button class="seat-btn" onclick="join(1)">حجز مقعد 1</button>
+    <button class="seat-btn" onclick="join(2)">حجز مقعد 2</button>
+    <button class="seat-btn" onclick="join(3)">حجز مقعد 3</button>
+    <button class="seat-btn" onclick="join(4)">حجز مقعد 4</button>
+  </div>
+  <h3>لوحة اللعب:</h3>
+  <div id="board" class="board"></div>
+  <h3>أوراقك:</h3>
+  <div id="hand" class="hand"></div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+    import { getDatabase, ref, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+
+    // إعدادات قاعدة البيانات لمشروع Domino الخاص بك
+    const config = { databaseURL: "https://domino-78948-default-rtdb.firebaseio.com" };
+    const app = initializeApp(config);
+    const db = getDatabase(app);
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const roomId = urlParams.get('g') || 'room_default';
+    const roomRef = ref(db, `rooms/${roomId}`);
+
+    document.getElementById('room-info').innerText = `معرّف الغرفة: ${roomId}`;
+
+    onValue(roomRef, (snap) => {
+      const room = snap.val() || {};
+      const boardDiv = document.getElementById('board');
+      boardDiv.innerHTML = '';
+      (room.board || []).forEach(t => {
+        boardDiv.innerHTML += `<div class="tile">${t.left}-${t.right}</div>`;
+      });
+    });
+
+    window.join = async (seatId) => {
+      const seatRef = ref(db, `rooms/${roomId}/seats/${seatId}`);
+      const res = await runTransaction(seatRef, (curr) => {
+        return curr === null ? { joinedAt: Date.now() } : undefined;
+      });
+      if (res.committed) alert(`تم حجز المقعد ${seatId} بنجاح!`);
+      else alert("المقعد مشغول!");
+    };
+  </script>
+</body>
+</html>
