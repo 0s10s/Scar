@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getDatabase, ref, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+import { getDatabase, ref, onValue, runTransaction, remove } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
 
 // ===== LOGIC =====
 const SEATS = ['1','2','3','4'];
@@ -132,12 +132,8 @@ function apply(g, seat, act) {
 const db = getDatabase(initializeApp({ databaseURL: "https://domino-78948-default-rtdb.firebaseio.com" }));
 const rand = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), n => 'abcdefghijklmnopqrstuvwxyz0123456789'[n % 36]).join('');
 const url = new URL(location.href);
-let roomId = url.searchParams.get('g');
-if (!/^[a-z0-9]{10}$/.test(roomId || '')) {
-  roomId = rand();
-  url.searchParams.set('g', roomId);
-  history.replaceState(null, '', url);
-}
+const roomId = 'domino0001'; // one table only
+if (url.searchParams.has('g')) { url.searchParams.delete('g'); history.replaceState(null, '', url); }
 const store = url.searchParams.has('test') ? sessionStorage : localStorage;
 const key = 'domino_' + roomId;
 let me = null;
@@ -151,7 +147,8 @@ const name = s => esc(room.seats?.[s]?.name || 'المقعد ' + s);
 
 async function join(seat) {
   if (mySeat()) return;
-  const token = rand(), nm = ($('name').value.trim() || 'لاعب ' + seat).slice(0, 20);
+  const token = rand(), nm = $('name').value.trim().slice(0, 20);
+  if (!nm) return say('اكتب اسمك أولًا');
   me = { seat, token };
   try { store.setItem(key, JSON.stringify(me)); } catch {}
   try {
@@ -191,7 +188,7 @@ function render() {
   const seats = room.seats || {}, g = room.game, s = mySeat();
   let h = '';
   if (!s) {
-    h = `<div class="panel"><p>اختر رقم مقعدك (1 و3 ضد 2 و4)</p><input id="name" maxlength="20" placeholder="اسمك (اختياري)">
+    h = `<div class="panel"><p>اختر رقم مقعدك (1 و3 ضد 2 و4)</p><input id="name" maxlength="20" placeholder="اكتب اسمك">
       <div class="row">${SEATS.map(n => btn(seats[n] ? `${n}: ${name(n)}` : `مقعد ${n}`, `data-join="${n}"`, seats[n])).join('')}</div></div>`;
     const old = $('name')?.value || '';
     $('app').innerHTML = h;
@@ -199,6 +196,7 @@ function render() {
     return;
   }
   const sc = g?.scores || { teamA: 0, teamB: 0 };
+  if (s === '1') h += '<div class="row">' + btn('جيم جديد (تصفير الطاولة)', 'data-act="reset"') + '</div>';
   h += `<div class="row"><b>فريق 1+3: ${sc.teamA}</b><span>الهدف 151</span><b>فريق 2+4: ${sc.teamB}</b></div>`;
   h += `<div class="row">${SEATS.map(n => `<span data-seat="${n}" class="player ${g && g.phase === 'play' && g.turn === n ? 'turn' : ''}">${n}. ${seats[n] ? name(n) : 'شاغر'}${n === s ? ' (أنت)' : ''}${g ? ` — ${hand(g, n).length} قطع` : ''}</span>`).join('')}</div>`;
   if (!g) {
@@ -218,7 +216,7 @@ function render() {
     const L = g.last;
     h += `<div class="panel"><h2>${g.status === 'finished' ? `فاز ${sc.teamA >= 151 ? 'فريق 1+3' : 'فريق 2+4'} باللعبة` : L.winner === '0' ? 'تقفيل متعادل، لا نقاط' : `${L.locked ? 'تقفيل: ' : ''}${name(L.winner)} فاز، +${L.points} لفريقه`}</h2>
       ${SEATS.map(n => `<div class="row">${name(n)} (${L.sums[n]}): ${hand(g, n).map(t => tile(t.a, t.b)).join('')}</div>`).join('')}
-      ${s === '1' ? btn(g.status === 'finished' ? 'لعبة جديدة' : 'النزلة التالية', 'data-act="start"') : '<p>بانتظار المضيف</p>'}</div>`;
+      ${g.status === 'finished' ? '<p>اللاعب 1 يبدأ جيم جديد</p>' : s === '1' ? btn('النزلة التالية', 'data-act="start"') : '<p>بانتظار المضيف</p>'}</div>`;
   } else {
     const who = opening && g.openers.length > 1 ? g.openers.map(name).join(' أو ') : name(g.turn);
     h += `<p><b>${helping ? 'شريكك عبّر: اختر قطعة تعبّرها له، أو تخطَّ' : g.phase === 'help' ? `${name(partner(g.turn))} يقرر تعبير شريكه` : myTurn ? 'دورك' : 'الدور: ' + who}</b></p>`;
@@ -244,6 +242,10 @@ $('app').addEventListener('click', e => {
   if (d.join) join(d.join);
   else if (d.i !== undefined) { sel = Number(d.i); render(); }
   else if (d.side) move({ type: g.phase === 'help' ? 'help' : 'play', i: sel, side: d.side });
+  else if (d.act === 'reset') {
+    if (mySeat() === '1' && confirm('تصفير الطاولة؟ تنمسح الأسماء والنقاط ويختار الكل مقعده من جديد.'))
+      remove(ref(db, `rooms/${roomId}`)).then(() => say('تصفرت الطاولة'), err => say('خطأ: ' + err.message));
+  }
   else if (d.act === 'start') commit(cur => {
     if (mySeat() !== '1' || !SEATS.every(n => room.seats?.[n])) return;
     if (!cur || cur.status === 'finished') { const n = deal(null); n.v = (cur?.v || 0) + 1; return n; }
@@ -341,6 +343,7 @@ $('copy').onclick = () => {
 onValue(ref(db, `rooms/${roomId}`), snap => {
   if (room.game?.v !== snap.val()?.game?.v) sel = null;
   room = snap.val() || {};
+  if (!room.game) { seenKeys = null; pending = null; }
   if ($('msg').textContent === 'جاري الاتصال…') say('');
   render();
 }, () => say('لا يمكن قراءة الغرفة. ارفع rules.json أولًا'));
