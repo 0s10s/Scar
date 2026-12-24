@@ -172,10 +172,15 @@ async function commit(fn) {
       return fn(g);
     }, { applyLocally: false });
     if (!r.committed) say('لم تُقبل الحركة، حاول مرة أخرى');
-  } catch { say('رُفضت الحركة أو انقطع الاتصال'); }
+  } catch (e) { say('خطأ: ' + e.message); }
   busy = false; sel = null; render();
 }
-const move = act => { const s = mySeat(); commit(g => g ? apply(g, s, act) : g); };
+const move = act => { const s = mySeat(); commit(g => {
+  if (!g) return g;
+  const out = apply(g, s, act);
+  if (out) out.v++; // the rules require a new version on every write
+  return out;
+}); };
 
 const PIPS = [[], [4], [2,6], [2,4,6], [0,2,6,8], [0,2,4,6,8], [0,2,3,5,6,8]];
 const half = n => `<span class="half">${[0,1,2,3,4,5,6,7,8].map(i => `<i class="${PIPS[n].includes(i) ? 'on' : ''}"></i>`).join('')}</span>`;
