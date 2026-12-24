@@ -1,0 +1,23 @@
+{
+  "rules": {
+    "rooms": {
+      "$roomId": {
+        ".read": "true",
+        ".write": "!data.exists() || data.child('status').val() != 'finished'",
+        "seats": {
+          "$seatId": {
+            ".write": "!data.exists() || (newData.exists() && !data.exists())"
+          }
+        },
+        "hands": {
+          "$seatId": {
+            ".write": "data.parent().parent().child('seats').child($seatId).exists()"
+          }
+        },
+        "turn": {
+          ".write": "data.parent().child('seats').child(newData.val()).exists()"
+        }
+      }
+    }
+  }
+}
