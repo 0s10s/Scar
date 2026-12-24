@@ -200,14 +200,14 @@ function render() {
   }
   const sc = g?.scores || { teamA: 0, teamB: 0 };
   h += `<div class="row"><b>فريق 1+3: ${sc.teamA}</b><span>الهدف 151</span><b>فريق 2+4: ${sc.teamB}</b></div>`;
-  h += `<div class="row">${SEATS.map(n => `<span class="player ${g && g.phase === 'play' && g.turn === n ? 'turn' : ''}">${n}. ${seats[n] ? name(n) : 'شاغر'}${n === s ? ' (أنت)' : ''}${g ? ` — ${hand(g, n).length} قطع` : ''}</span>`).join('')}</div>`;
+  h += `<div class="row">${SEATS.map(n => `<span data-seat="${n}" class="player ${g && g.phase === 'play' && g.turn === n ? 'turn' : ''}">${n}. ${seats[n] ? name(n) : 'شاغر'}${n === s ? ' (أنت)' : ''}${g ? ` — ${hand(g, n).length} قطع` : ''}</span>`).join('')}</div>`;
   if (!g) {
     const full = SEATS.every(n => seats[n]);
     h += s === '1' && full ? btn('بدء اللعبة', 'data-act="start"') : `<p>${full ? 'بانتظار المضيف ليبدأ' : 'بانتظار اكتمال المقاعد الأربعة'}</p>`;
     $('app').innerHTML = h;
     return;
   }
-  h += `<div class="board">${(g.board || []).map(t => tile(t.left, t.right, t.left === t.right)).join('')}</div><p>${esc(g.note || '')}</p>`;
+  h += boardHTML(g) + `<p>${esc(g.note || '')}</p>`;
   const opening = g.phase === 'play' && !(g.board || []).length;
   const myTurn = g.phase === 'play' && (opening ? g.openers.includes(s) : g.turn === s);
   const helping = g.phase === 'help' && partner(g.turn) === s;
@@ -234,11 +234,12 @@ function render() {
     if (helping) h += btn('تخطَّ بدون تعبير', 'data-act="skip"');
   }
   $('app').innerHTML = h;
+  animateNew(g);
 }
 
 $('app').addEventListener('click', e => {
   const b = e.target.closest('button');
-  if (!b) return;
+  if (!b || Date.now() < noClick) return;
   const d = b.dataset, g = room.game;
   if (d.join) join(d.join);
   else if (d.i !== undefined) { sel = Number(d.i); render(); }
@@ -250,6 +251,88 @@ $('app').addEventListener('click', e => {
   });
   else if (d.act) move({ type: d.act });
 });
+// ===== snake board, drag, throw =====
+let seenKeys = null, pending = null, drag = null, noClick = 0;
+const keyOf = (a, b) => Math.min(a, b) + '-' + Math.max(a, b);
+function boardHTML(g) {
+  const per = Math.max(3, Math.floor((Math.min(innerWidth, 820) - 100) / 52));
+  const b = g.board || [];
+  const slot = (side, n) => `<span class="slot" data-slot="${side}">${n ?? '⬇'}</span>`;
+  const items = b.map(t => ({ t }));
+  if (b.length) { items.unshift({ html: slot('left', g.openEnds.left) }); items.push({ html: slot('right', g.openEnds.right) }); }
+  else items.push({ html: slot('right') });
+  let rows = '';
+  for (let r = 0; r * per < items.length; r++) {
+    rows += `<div class="line ${r % 2 ? 'back' : ''}">` + items.slice(r * per, (r + 1) * per).map(({ t, html }) => html ||
+      `<span class="played" data-k="${keyOf(t.left, t.right)}" data-by="${t.bySeat}">${tile(t.left, t.right, t.left === t.right)}</span>`).join('') + '</div>';
+  }
+  return `<div class="board">${rows}</div>`;
+}
+function animateNew(g) {
+  if (!g) { seenKeys = null; return; }
+  const now = new Set((g.board || []).map(t => keyOf(t.left, t.right)));
+  if (seenKeys && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    document.querySelectorAll('.played').forEach(el => {
+      if (seenKeys.has(el.dataset.k)) return;
+      const mine = pending?.k === el.dataset.k ? pending : null;
+      const src = mine || document.querySelector(`[data-seat="${el.dataset.by}"]`)?.getBoundingClientRect();
+      if (!src) return;
+      const to = el.getBoundingClientRect();
+      const spin = !mine || mine.thrown ? 720 : 0;
+      el.animate([{ transform: `translate(${src.left - to.left}px, ${src.top - to.top}px) rotate(${spin}deg) scale(1.4)` }, { transform: 'none' }],
+        { duration: spin ? 700 : 250, easing: 'cubic-bezier(.2,.8,.3,1)' });
+      if (mine) pending = null;
+    });
+  }
+  seenKeys = now;
+}
+$('app').addEventListener('pointerdown', e => {
+  const el = e.target.closest('.pick');
+  if (!el || el.disabled || busy || drag) return;
+  drag = { el, i: Number(el.dataset.i), x: e.clientX, y: e.clientY, trail: [], ghost: null };
+});
+addEventListener('pointermove', e => {
+  if (!drag) return;
+  if (!drag.ghost) {
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 8) return;
+    drag.ghost = drag.el.firstElementChild.cloneNode(true);
+    drag.ghost.classList.add('ghost');
+    document.body.append(drag.ghost);
+    drag.el.style.opacity = .2;
+    document.body.classList.add('dragging');
+  }
+  drag.ghost.style.left = e.clientX - 20 + 'px';
+  drag.ghost.style.top = e.clientY - 40 + 'px';
+  drag.trail = [...drag.trail.slice(-4), { y: e.clientY, t: e.timeStamp }];
+});
+function endDrag(e) {
+  const d = drag;
+  drag = null;
+  if (!d?.ghost) return;
+  noClick = Date.now() + 300;
+  const from = d.ghost.getBoundingClientRect();
+  d.ghost.remove();
+  document.body.classList.remove('dragging');
+  d.el.style.opacity = '';
+  const g = room.game, s = mySeat(), t = g && hand(g, s)[d.i];
+  const first = d.trail[0];
+  const thrown = first && e.timeStamp > first.t && (e.clientY - first.y) / (e.timeStamp - first.t) < -0.6;
+  const board = document.querySelector('.board');
+  if (e.type === 'pointercancel' || !t || !board || (!thrown && e.clientY > board.getBoundingClientRect().bottom + 30)) return;
+  const ok = sides(g, t);
+  let side = ok[0] || 'none';
+  if (ok.length === 2) {
+    const dist = n => { const r = document.querySelector(`[data-slot="${n}"]`).getBoundingClientRect(); return Math.hypot(e.clientX - r.x, e.clientY - r.y); };
+    side = dist('left') < dist('right') ? 'left' : 'right';
+  }
+  pending = { k: keyOf(t.a, t.b), left: from.left, top: from.top, thrown };
+  sel = d.i;
+  move({ type: g.phase === 'help' ? 'help' : 'play', i: d.i, side });
+}
+addEventListener('pointerup', endDrag);
+addEventListener('pointercancel', endDrag);
+addEventListener('resize', render);
+
 $('copy').onclick = () => {
   const u = new URL(location.href);
   u.searchParams.delete('test');
