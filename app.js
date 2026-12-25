@@ -79,6 +79,16 @@ function checkEnd(g, lastPlayer, outSeat) {
   return true;
 }
 
+// If the player in turn is blocked, the player before him gives a tile right away.
+function settle(g) {
+  if (g.status === 'playing' && g.phase === 'play' && (g.board || []).length && !canPlay(g, g.turn)) {
+    g.phase = 'help';
+    g.giver = next(next(next(g.turn)));
+    g.note = `المقعد ${g.turn} قعد`;
+  }
+  return g;
+}
+
 // Applies one action to g. Returns the new state, or undefined if illegal.
 function apply(g, seat, act) {
   if (g.status !== 'playing') return;
@@ -105,18 +115,9 @@ function apply(g, seat, act) {
     }
     g.phase = 'play';
     g.turn = next(passer);
-    return g;
+    return settle(g);
   }
   if (!(opening ? g.openers.includes(seat) : g.turn === seat)) return;
-  if (act.type === 'pass') {
-    if (opening || canPlay(g, seat)) return;
-    g.turn = seat;
-    g.note = `المقعد ${seat} عبّر`;
-    const prev = next(next(next(seat))); // the player just before, even if he was stuck too
-    if (hand(g, prev).length) { g.phase = 'help'; g.giver = prev; }
-    else g.turn = next(seat);
-    return g;
-  }
   if (act.type !== 'play') return;
   const h = hand(g, seat), t = h[act.i];
   if (!t || (opening && g.mustSix && !(t.a === 6 && t.b === 6)) || !sides(g, t).includes(act.side)) return;
@@ -127,7 +128,7 @@ function apply(g, seat, act) {
   g.note = '';
   g.mustSix = false;
   if (!checkEnd(g, seat, h.length ? null : seat)) g.turn = next(seat);
-  return g;
+  return settle(g);
 }
 // ===== UI =====
 const db = getDatabase(initializeApp({ databaseURL: "https://domino-78948-default-rtdb.firebaseio.com" }));
@@ -223,16 +224,18 @@ function render() {
   const sc = g?.scores || { teamA: 0, teamB: 0 };
   if (s === '1') h += '<div class="row">' + (g ? btn(askRestart ? 'اضغط مرة ثانية للتأكيد' : 'أعد الجيم من الصفر', 'data-act="restart"') : '') +
     btn(askDelete ? 'اضغط مرة ثانية للحذف' : 'احذف الروم', 'data-act="delete"') + '</div>';
-  h += `<div class="scores"><div class="score"><span>${name('1')} و${name('3')}</span><b>${sc.teamA}</b></div><small>الهدف 151</small><div class="score"><span>${name('2')} و${name('4')}</span><b>${sc.teamB}</b></div></div>`;
-  h += `<div class="row">${SEATS.map(n => `<span data-seat="${n}" class="player ${g && g.phase === 'play' && g.turn === n ? 'turn' : ''}">${n}. ${seats[n] ? name(n) : 'شاغر'}${n === s ? ' (أنت)' : ''}${g ? ` — ${hand(g, n).length} قطع` : ''}</span>`).join('')}</div>`;
   if (!g) {
     const full = SEATS.every(n => seats[n]);
+    h += `<div class="row">${SEATS.map(n => `<span class="player">${n}. ${seats[n] ? name(n) : 'شاغر'}${n === s ? ' (أنت)' : ''}</span>`).join('')}</div>`;
     h += s === '1' && full ? btn('بدء اللعبة', 'data-act="start"') : `<p>${full ? 'بانتظار المضيف ليبدأ' : 'بانتظار اكتمال المقاعد الأربعة'}</p>`;
     $('app').innerHTML = h;
     return;
   }
+
+  h += `<div class="scores"><div class="score"><span>${name('1')} و${name('3')}</span><b>${sc.teamA}</b></div><small>الهدف 151</small><div class="score"><span>${name('2')} و${name('4')}</span><b>${sc.teamB}</b></div></div>`;
+  const around = (n, pos) => `<div class="seat ${pos} ${g.phase !== 'over' && g.turn === n ? 'turn' : ''}" data-seat="${n}"><span>${name(n)} (${hand(g, n).length})</span>${pos === 'me' ? '' : `<div class="backs">${'<i class="back-tile"></i>'.repeat(hand(g, n).length)}</div>`}</div>`;
   const boardAt = h.length;
-  h += boardHTML(g) + `<p>${esc(g.note || '')}</p>`;
+  h += `<div class="table">${around(partner(s), 'top')}${around(next(s), 'right')}${boardHTML(g)}${around(partner(next(s)), 'left')}${around(s, 'me')}</div><p>${esc(g.note || '')}</p>`;
   const opening = g.phase === 'play' && !(g.board || []).length;
   const myTurn = g.phase === 'play' && (opening ? g.openers.includes(s) : g.turn === s);
   const helping = g.phase === 'help' && g.giver === s;
@@ -256,10 +259,17 @@ function render() {
       else h += btn(ok.length ? 'نزّل القطعة' : 'عبّر هذا الصاي', `data-side="${ok[0] || 'none'}"`);
       h += '</div>';
     }
-    if (myTurn && !opening && !canPlay(g, s)) h += btn('عبّر', 'data-act="pass"');
   }
   $('app').innerHTML = h;
   animateNew(g);
+  if (g.phase === 'help' && g.turn === s && toasted !== g.v) {
+    toasted = g.v;
+    const m = document.createElement('div');
+    m.className = 'toast';
+    m.textContent = 'اكعد مطي';
+    document.body.append(m);
+    setTimeout(() => m.remove(), 2500);
+  }
 }
 
 $('app').addEventListener('click', e => {
@@ -290,10 +300,10 @@ $('app').addEventListener('click', e => {
   else if (d.act) move({ type: d.act });
 });
 // ===== snake board, drag, throw =====
-let spots = {}, seenKeys = null, pending = null, drag = null, noClick = 0;
+let toasted = 0, spots = {}, seenKeys = null, pending = null, drag = null, noClick = 0;
 const keyOf = (a, b) => Math.min(a, b) + '-' + Math.max(a, b);
 function boardHTML(g) {
-  const per = Math.max(3, Math.floor((Math.min(innerWidth, 1100) - 100) / 66));
+  const per = Math.max(3, Math.floor((Math.min(innerWidth, 1100) - 170) / 66));
   const b = g.board || [];
   const slot = (side, n) => `<span class="slot" data-slot="${side}">${n ?? '⬇'}</span>`;
   const items = b.map(t => ({ t }));
