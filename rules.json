@@ -13,7 +13,7 @@
           }
         },
         "game": {
-          ".write": "$roomId.matches(/^[a-z0-9]{10}$/) && newData.exists() && root.child('rooms/'+$roomId+'/seats/1').exists() && root.child('rooms/'+$roomId+'/seats/2').exists() && root.child('rooms/'+$roomId+'/seats/3').exists() && root.child('rooms/'+$roomId+'/seats/4').exists()",
+          ".write": "$roomId.matches(/^[a-z0-9]{10}$/) && newData.exists() && root.child('rooms/'+$roomId+'/seats/1').exists() && root.child('rooms/'+$roomId+'/seats/2').exists()",
           ".validate": "newData.hasChildren(['v','status','round','scores','turn']) && newData.child('v').val() === (data.exists() ? data.child('v').val() + 1 : 1) && (newData.child('status').val() === 'playing' || newData.child('status').val() === 'finished') && newData.child('turn').val().matches(/^[1-4]$/)"
         }
       }
