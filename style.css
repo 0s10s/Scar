@@ -68,3 +68,4 @@ body{max-width:1100px}
 .board .played .tile .half+.half{border-width:1px 0 0;border-style:solid;border-color:var(--ink)}
 .board .played .tile:not(.v) .half+.half{border-width:0 0 0 1px}
 .seat span{font-size:.72rem}
+.score.solo{min-width:0;flex:1}.table .seat.top{grid-area:top}
