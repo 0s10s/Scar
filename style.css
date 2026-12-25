@@ -58,3 +58,13 @@ body{max-width:1100px}
 .back-tile{width:17px;height:32px;border-radius:4px;background:linear-gradient(#0000 45%,var(--gold) 45% 55%,#0000 55%),#7a1f1f;border:2px solid var(--ivory)}
 .left .back-tile,.right .back-tile{width:32px;height:17px;background:linear-gradient(90deg,#0000 45%,var(--gold) 45% 55%,#0000 55%),#7a1f1f}
 .toast{position:fixed;top:40%;left:50%;transform:translate(-50%,-50%);z-index:20;pointer-events:none;background:var(--gold);color:var(--ink);font-weight:700;font-size:2.4rem;padding:20px 34px;border-radius:20px;box-shadow:0 10px 30px #000a;white-space:nowrap}
+.table{grid-template-columns:40px minmax(0,1fr) 40px;gap:2px;padding:4px}
+.table .board{display:block;position:relative;overflow:hidden;height:56vh;min-height:390px;padding:0;border-width:4px}
+.board .played,.board .slot{position:absolute;width:auto;margin:0;flex:none}
+.board .slot{width:var(--u);height:var(--u);transform:none}
+.board .tile{padding:0;border-radius:4px;box-shadow:0 2px 3px #0007;outline:1px solid #8a744a;outline-offset:-1px}
+.board .played .half{width:var(--u);height:var(--u);padding:1px}
+.board .played .half i{width:calc(var(--u)*.19);height:calc(var(--u)*.19)}
+.board .played .tile .half+.half{border-width:1px 0 0;border-style:solid;border-color:var(--ink)}
+.board .played .tile:not(.v) .half+.half{border-width:0 0 0 1px}
+.seat span{font-size:.72rem}
