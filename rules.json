@@ -5,7 +5,7 @@
     "rooms": {
       "$roomId": {
         ".read": "$roomId.matches(/^[a-z0-9]{10}$/)",
-        ".write": "$roomId === 'domino0001' && !newData.exists()",
+        ".write": "$roomId.matches(/^[a-z0-9]{10}$/) && !newData.exists()",
         "seats": {
           "$seat": {
             ".write": "$roomId.matches(/^[a-z0-9]{10}$/) && $seat.matches(/^[1-4]$/) && !data.exists() && newData.exists()",
@@ -14,7 +14,7 @@
         },
         "game": {
           ".write": "$roomId.matches(/^[a-z0-9]{10}$/) && newData.exists() && root.child('rooms/'+$roomId+'/seats/1').exists() && root.child('rooms/'+$roomId+'/seats/2').exists() && root.child('rooms/'+$roomId+'/seats/3').exists() && root.child('rooms/'+$roomId+'/seats/4').exists()",
-          ".validate": "newData.hasChildren(['v','status','round','scores','turn']) && newData.child('v').val() === (data.exists() ? data.child('v').val() + 1 : 1) && (newData.child('status').val() === 'playing' || newData.child('status').val() === 'finished') && newData.child('turn').val().matches(/^[1-4]$/) && (!data.exists() || data.child('status').val() === 'finished' || (newData.child('scores/teamA').val() >= data.child('scores/teamA').val() && newData.child('scores/teamB').val() >= data.child('scores/teamB').val()))"
+          ".validate": "newData.hasChildren(['v','status','round','scores','turn']) && newData.child('v').val() === (data.exists() ? data.child('v').val() + 1 : 1) && (newData.child('status').val() === 'playing' || newData.child('status').val() === 'finished') && newData.child('turn').val().matches(/^[1-4]$/)"
         }
       }
     }
