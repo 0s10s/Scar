@@ -91,8 +91,89 @@ function settle(g) {
   return g;
 }
 
+// ===== solo: 2 or 3 players, boneyard, draw =====
+function dealSolo(players, prev, openers) {
+  const deck = [];
+  for (let a = 0; a <= 6; a++) for (let b = a; b <= 6; b++) deck.push({ a, b });
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  const hands = {}, scores = {};
+  players.forEach(p => { hands[p] = deck.splice(0, 7); scores['p' + p] = 0; });
+  let must = '';
+  if (!openers) {
+    // highest double opens; if nobody has a double, the heaviest tile
+    const rank = t => (t.a === t.b ? 100 : 0) + t.a + t.b + Math.max(t.a, t.b) / 10;
+    let best;
+    players.forEach(p => hands[p].forEach(t => { if (!best || rank(t) > rank(best.t)) best = { p, t }; }));
+    openers = [best.p];
+    must = keyOf(best.t.a, best.t.b);
+  }
+  return { v: (prev?.v || 0) + 1, mode: 'solo', players, status: 'playing', phase: 'play',
+    round: openers && prev ? prev.round + 1 : 1, scores: prev ? prev.scores : scores,
+    hands, stock: deck, board: [], turn: openers[0], openers, must };
+}
+
+function endSolo(g, winner, locked, locker) {
+  const sums = {};
+  g.players.forEach(p => sums[p] = pips(hand(g, p)));
+  let points = 0;
+  if (winner) {
+    points = g.players.filter(p => p !== winner).reduce((n, p) => n + sums[p], 0);
+    g.scores['p' + winner] += points;
+  }
+  g.last = { locked, winner: winner || '0', points, sums };
+  g.openers = [winner || locker];
+  g.turn = g.openers[0];
+  g.phase = 'over';
+  if (g.players.some(p => g.scores['p' + p] >= 151)) g.status = 'finished';
+}
+
+const lockedSolo = g => !(g.stock || []).length && !g.players.some(p => canPlay(g, p));
+function lockSolo(g, locker) {
+  const min = Math.min(...g.players.map(p => pips(hand(g, p))));
+  const low = g.players.filter(p => pips(hand(g, p)) === min);
+  endSolo(g, low.length > 1 ? null : low[0], true, locker);
+}
+// Next player; with an empty boneyard, players who cannot play are skipped.
+function advance(g, from) {
+  const after = p => g.players[(g.players.indexOf(p) + 1) % g.players.length];
+  let p = after(from);
+  while (!(g.stock || []).length && !canPlay(g, p)) p = after(p);
+  g.turn = p;
+}
+
+function applySolo(g, seat, act) {
+  if (g.status !== 'playing' || g.phase !== 'play' || g.turn !== seat) return;
+  const opening = !(g.board || []).length, h = hand(g, seat), stock = g.stock || [];
+  g.note = '';
+  if (act.type === 'draw') {
+    if (opening || canPlay(g, seat) || !stock.length) return;
+    h.push(stock.pop());
+    g.hands[seat] = h;
+    g.stock = stock;
+    g.note = `المقعد ${seat} سحب صاي`;
+    if (lockedSolo(g)) lockSolo(g, g.lastBy);
+    else if (!stock.length && !canPlay(g, seat)) advance(g, seat);
+    return g;
+  }
+  const t = h[act.i];
+  if (act.type !== 'play' || !t || (opening && g.must && keyOf(t.a, t.b) !== g.must) || !sides(g, t).includes(act.side)) return;
+  h.splice(act.i, 1);
+  g.hands[seat] = h;
+  place(g, seat, t, act.side);
+  g.lastBy = seat;
+  g.must = '';
+  if (!h.length) endSolo(g, seat, false);
+  else if (lockedSolo(g)) lockSolo(g, seat);
+  else advance(g, seat);
+  return g;
+}
+
 // Applies one action to g. Returns the new state, or undefined if illegal.
 function apply(g, seat, act) {
+  if (g.mode === 'solo') return applySolo(g, seat, act);
   if (g.status !== 'playing') return;
   const opening = g.phase === 'play' && !(g.board || []).length;
   if (g.phase === 'over') return;
@@ -142,7 +223,7 @@ const store = url.searchParams.has('test') ? sessionStorage : localStorage;
 const key = 'domino_' + roomId;
 let me = null;
 try { me = JSON.parse(store.getItem(key)); } catch {}
-let room = {}, sel = null, busy = false, loaded = !roomId, askDelete = false, askRestart = false;
+let room = {}, sel = null, busy = false, loaded = !roomId, askDelete = false, askRestart = false, choosing = false;
 const $ = id => document.getElementById(id);
 const say = m => $('msg').textContent = m;
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -163,7 +244,7 @@ async function join(seat) {
   render();
 }
 
-async function createRoom() {
+async function createRoom(mode) {
   const nm = $('name').value.trim().slice(0, 20);
   if (!nm) return say('اكتب اسمك أولًا');
   const id = rand(), token = rand();
@@ -171,7 +252,7 @@ async function createRoom() {
   try {
     store.setItem('domino_' + id, JSON.stringify({ seat: '1', token }));
     const r = await runTransaction(ref(db, `rooms/${id}/seats/1`),
-      cur => cur === null ? { name: nm, joinedAt: Date.now(), token } : undefined, { applyLocally: false });
+      cur => cur === null ? { name: nm, joinedAt: Date.now(), token, mode } : undefined, { applyLocally: false });
     if (!r.committed) return say('حاول مرة أخرى');
     url.searchParams.set('g', id);
     location.href = url.href;
@@ -211,13 +292,14 @@ function render() {
   if (!room.seats?.['1']) {
     const old = $('name')?.value || '';
     $('app').innerHTML = `<div class="panel"><p>${roomId ? 'هذا الروم غير موجود أو انحذف. أنشئ روم جديد.' : 'اكتب اسمك وأنشئ روم. تصير أنت اللاعب 1 (الأدمن).'}</p>
-      <input id="name" maxlength="20" placeholder="اكتب اسمك"> ${btn('أنشئ روم', 'data-act="create"')}</div>`;
+      <input id="name" maxlength="20" placeholder="اكتب اسمك"> ${choosing ? `<div class="row">${btn('روم زوجي (4 لاعبين)', 'data-act="duo"')}${btn('روم فردي (2 أو 3)', 'data-act="solo"')}</div>` : btn('أنشئ روم', 'data-act="create"')}</div>`;
     $('name').value = old;
     return;
   }
+  const solo = seats['1'].mode === 'solo', order = solo ? ['1', '2', '3'] : SEATS;
   if (!s) {
-    h = `<div class="panel"><p>اختر رقم مقعدك (1 و3 ضد 2 و4)</p><input id="name" maxlength="20" placeholder="اكتب اسمك">
-      <div class="row">${SEATS.map(n => btn(seats[n] ? `${n}: ${name(n)}` : `مقعد ${n}`, `data-join="${n}"`, seats[n])).join('')}</div></div>`;
+    h = `<div class="panel"><p>اختر رقم مقعدك ${solo ? '(كل لاعب لوحده)' : '(1 و3 ضد 2 و4)'}</p><input id="name" maxlength="20" placeholder="اكتب اسمك">
+      <div class="row">${order.map(n => btn(seats[n] ? `${n}: ${name(n)}` : `مقعد ${n}`, `data-join="${n}"`, seats[n])).join('')}</div></div>`;
     const old = $('name')?.value || '';
     $('app').innerHTML = h;
     $('name').value = old;
@@ -227,33 +309,40 @@ function render() {
   if (s === '1') h += '<div class="row">' + (g ? btn(askRestart ? 'اضغط مرة ثانية للتأكيد' : 'أعد الجيم من الصفر', 'data-act="restart"') : '') +
     btn(askDelete ? 'اضغط مرة ثانية للحذف' : 'احذف الروم', 'data-act="delete"') + '</div>';
   if (!g) {
-    const full = SEATS.every(n => seats[n]);
-    h += `<div class="row">${SEATS.map(n => `<span class="player">${n}. ${seats[n] ? name(n) : 'شاغر'}${n === s ? ' (أنت)' : ''}</span>`).join('')}</div>`;
-    h += s === '1' && full ? btn('بدء اللعبة', 'data-act="start"') : `<p>${full ? 'بانتظار المضيف ليبدأ' : 'بانتظار اكتمال المقاعد الأربعة'}</p>`;
+    const full = solo ? order.filter(n => seats[n]).length >= 2 : SEATS.every(n => seats[n]);
+    h += `<div class="row">${order.map(n => `<span class="player">${n}. ${seats[n] ? name(n) : 'شاغر'}${n === s ? ' (أنت)' : ''}</span>`).join('')}</div>`;
+    h += s === '1' && full ? btn('بدء اللعبة', 'data-act="start"') : `<p>${full ? 'بانتظار المضيف ليبدأ' : solo ? 'بانتظار لاعب ثاني على الأقل' : 'بانتظار اكتمال المقاعد الأربعة'}</p>`;
     $('app').innerHTML = h;
     return;
   }
 
-  h += `<div class="scores"><div class="score"><span>${name('1')} و${name('3')}</span><b>${sc.teamA}</b></div><small>الهدف 151</small><div class="score"><span>${name('2')} و${name('4')}</span><b>${sc.teamB}</b></div></div>`;
+  const players = solo ? g.players : SEATS;
+  if (!players.includes(s)) { $('app').innerHTML = h + '<p>الجيم بدأ بدونك، انتظر الأدمن يعيده.</p>'; return; }
+  if (solo) h += `<div class="scores">${players.map(p => `<div class="score solo"><span>${name(p)}</span><b>${sc['p' + p]}</b></div>`).join('')}</div><small>الهدف 151 · باقي للسحب: ${(g.stock || []).length}</small>`;
+  else h += `<div class="scores"><div class="score"><span>${name('1')} و${name('3')}</span><b>${sc.teamA}</b></div><small>الهدف 151</small><div class="score"><span>${name('2')} و${name('4')}</span><b>${sc.teamB}</b></div></div>`;
   const around = (n, pos) => `<div class="seat ${pos} ${g.phase !== 'over' && g.turn === n ? 'turn' : ''}" data-seat="${n}"><span>${name(n)} (${hand(g, n).length})</span>${pos === 'me' ? '' : `<div class="backs">${'<i class="back-tile"></i>'.repeat(hand(g, n).length)}</div>`}</div>`;
   const boardAt = h.length;
-  h += `<div class="table">${around(partner(s), 'top')}${around(next(s), 'right')}${boardHTML(g)}${around(partner(next(s)), 'left')}${around(s, 'me')}</div><p>${esc(g.note || '')}</p>`;
+  const others = players.map((_, i) => players[(players.indexOf(s) + i) % players.length]).slice(1);
+  const places = !solo ? ['right', 'top', 'left'] : others.length === 1 ? ['top'] : ['right', 'left'];
+  h += `<div class="table">${others.map((n, i) => around(n, places[i])).join('')}${boardHTML(g)}${around(s, 'me')}</div><p>${esc(g.note || '')}</p>`;
   const opening = g.phase === 'play' && !(g.board || []).length;
   const myTurn = g.phase === 'play' && (opening ? g.openers.includes(s) : g.turn === s);
   const helping = g.phase === 'help' && g.giver === s;
   const mine = hand(g, s);
-  const usable = t => helping || (myTurn && sides(g, t).length > 0 && !(g.mustSix && !(t.a === 6 && t.b === 6)));
+  const usable = t => helping || (myTurn && sides(g, t).length > 0 && !(g.mustSix && !(t.a === 6 && t.b === 6)) && !(opening && g.must && keyOf(t.a, t.b) !== g.must));
 
   if (g.phase === 'over') {
     const L = g.last, table = h.slice(boardAt);
     h = h.slice(0, boardAt);
-    h += `<div class="panel"><h2>${g.status === 'finished' ? `فاز ${sc.teamA >= 151 ? 'فريق 1+3' : 'فريق 2+4'} باللعبة` : L.winner === '0' ? 'تقفيل متعادل، لا نقاط' : `${L.locked ? 'تقفيل: ' : ''}${name(L.winner)} فاز، +${L.points} لفريقه`}</h2>
-      ${SEATS.map(n => `<div class="row">${name(n)} (${L.sums[n]}): ${hand(g, n).map(t => tile(t.a, t.b)).join('')}</div>`).join('')}
+    h += `<div class="panel"><h2>${g.status === 'finished' ? `فاز ${solo ? name(L.winner) : sc.teamA >= 151 ? 'فريق 1+3' : 'فريق 2+4'} باللعبة` : L.winner === '0' ? 'تقفيل متعادل، لا نقاط' : `${L.locked ? 'تقفيل: ' : ''}${name(L.winner)} فاز، +${L.points}${solo ? '' : ' لفريقه'}`}</h2>
+      ${players.map(n => `<div class="row">${name(n)} (${L.sums[n]}): ${hand(g, n).map(t => tile(t.a, t.b)).join('')}</div>`).join('')}
       ${g.status === 'finished' ? '<p>اللاعب 1 يقدر يعيد الجيم</p>' : s === '1' ? btn('النزلة التالية', 'data-act="start"') : '<p>بانتظار المضيف</p>'}</div>` + table; // result first, table under it
   } else {
     const who = opening && g.openers.length > 1 ? g.openers.map(name).join(' أو ') : name(g.turn);
     h += `<p><b>${helping ? `${name(g.turn)} قعد: اختر صاي وعبّره` : g.phase === 'help' ? `${name(g.giver)} يختار صاي يعبّره` : myTurn ? 'دورك' : 'الدور: ' + who}</b></p>`;
     h += `<div class="row hand">${mine.map((t, i) => `<button class="pick ${sel === i ? 'sel' : ''}" data-i="${i}" ${usable(t) ? '' : 'disabled'}>${tile(t.a, t.b, true)}</button>`).join('')}</div>`;
+    const stuck = solo && myTurn && !opening && !canPlay(g, s);
+    if (stuck && (g.stock || []).length) h += btn('اسحب صاي', 'data-act="draw"');
     if (sel !== null && mine[sel]) {
       const ok = sides(g, mine[sel]);
       h += '<div class="row">';
@@ -265,14 +354,24 @@ function render() {
   $('app').innerHTML = h;
   fit();
   animateNew(g);
-  if (g.phase === 'help' && g.turn === s && toasted !== g.v) {
-    toasted = g.v;
+  const blocked = g.turn === s && (g.phase === 'help' || (solo && g.phase === 'play' && (g.board || []).length && !canPlay(g, s)));
+  const mark = g.round + ':' + (g.board || []).length;
+  if (blocked && toasted !== mark) {
+    toasted = mark;
     const m = document.createElement('div');
     m.className = 'toast';
     m.textContent = 'اكعد مطي';
     document.body.append(m);
     setTimeout(() => m.remove(), 2500);
   }
+}
+
+function newGame() {
+  if (room.seats?.['1']?.mode === 'solo') {
+    const players = ['1', '2', '3'].filter(n => room.seats[n]);
+    return players.length >= 2 ? dealSolo(players) : undefined;
+  }
+  return SEATS.every(n => room.seats?.[n]) ? deal(null) : undefined;
 }
 
 $('app').addEventListener('click', e => {
@@ -282,7 +381,11 @@ $('app').addEventListener('click', e => {
   if (d.join) join(d.join);
   else if (d.i !== undefined) { sel = Number(d.i); render(); }
   else if (d.side) move({ type: g.phase === 'help' ? 'help' : 'play', i: sel, side: d.side });
-  else if (d.act === 'create') createRoom();
+  else if (d.act === 'create') {
+    if (!$('name').value.trim()) return say('اكتب اسمك أولًا');
+    choosing = true; render();
+  }
+  else if (d.act === 'duo' || d.act === 'solo') createRoom(d.act);
   else if (d.act === 'delete') {
     if (mySeat() !== '1') return;
     if (!askDelete) { askDelete = true; askRestart = false; return render(); }
@@ -293,12 +396,17 @@ $('app').addEventListener('click', e => {
     if (mySeat() !== '1') return;
     if (!askRestart) { askRestart = true; askDelete = false; return render(); }
     askRestart = false;
-    commit(cur => cur ? { ...deal(null), v: cur.v + 1 } : cur);
+    commit(cur => cur ? { ...newGame(), v: cur.v + 1 } : cur);
   }
   else if (d.act === 'start') commit(cur => {
-    if (mySeat() !== '1' || !SEATS.every(n => room.seats?.[n])) return;
-    if (!cur || cur.status === 'finished') { const n = deal(null); n.v = (cur?.v || 0) + 1; return n; }
-    return cur.phase === 'over' ? deal(cur, cur.openers) : undefined;
+    if (mySeat() !== '1') return;
+    if (cur && cur.status !== 'finished') {
+      if (cur.phase !== 'over') return;
+      return cur.mode === 'solo' ? dealSolo(cur.players, cur, cur.openers) : deal(cur, cur.openers);
+    }
+    const n = newGame();
+    if (n) n.v = (cur?.v || 0) + 1;
+    return n;
   });
   else if (d.act) move({ type: d.act });
 });
